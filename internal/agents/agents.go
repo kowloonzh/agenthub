@@ -1,5 +1,7 @@
-// Package agents handles launching the two coding agents and tracking their
-// display status. It does not restart agents or block broadcast on status.
+// Package agents launches coding agents in Herdr panes and tracks their
+// display status. Kinds are plain strings: the package never assumes a fixed
+// Codex/Claude identity, so two agents with the same kind but different IDs
+// and args run independently.
 package agents
 
 import (
@@ -10,11 +12,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/kowloonzh/agenthub/internal/domain"
 	"github.com/kowloonzh/agenthub/internal/herdr"
 )
 
-// GenerateRunID returns a short random hex string used to namespace agent
+// GenerateRunID returns a short random hex string used to namespace runtime
 // names across runs.
 func GenerateRunID() (string, error) {
 	b := make([]byte, 4)
@@ -24,16 +25,40 @@ func GenerateRunID() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// Names returns the Codex and Claude agent names for a run id.
-func Names(runID string) (codex, claude string) {
-	return "ah_" + runID + "_codex", "ah_" + runID + "_claude"
+// AgentToken derives the name token for an agent definition. Short IDs are
+// used verbatim so evidence stays readable; long IDs are shortened to a
+// bounded, collision-safe token. The token never depends on spatial position.
+func AgentToken(agentID string) string {
+	if len(agentID) <= 14 {
+		return agentID
+	}
+	h := fnv4hex(agentID)
+	return agentID[:10] + "-" + h
+}
+
+// RuntimeName derives the Herdr agent name for one instance of an agent
+// definition: "ah_<runid>_<token>_g<generation>". The name only depends on
+// the definition ID and the generation, never on the current pane position.
+func RuntimeName(runID, agentID string, generation uint64) string {
+	return fmt.Sprintf("ah_%s_%s_g%d", runID, AgentToken(agentID), generation)
+}
+
+// fnv4hex returns 4 hex chars of the FNV-1a hash of s.
+func fnv4hex(s string) string {
+	h := uint64(14695981039346656037)
+	for i := 0; i < len(s); i++ {
+		h ^= uint64(s[i])
+		h *= 1099511628211
+	}
+	return fmt.Sprintf("%04x", h&0xffff)
 }
 
 // StartSpec describes one agent to launch.
 type StartSpec struct {
-	Kind    domain.AgentKind
+	Kind    string
 	Name    string
 	PaneID  string
+	Args    []string
 	Timeout time.Duration
 }
 
@@ -84,7 +109,8 @@ func StartAll(ctx context.Context, client herdr.Client, specs []StartSpec) ([]St
 
 // startWithRetry calls agent.start, retrying transient agent_pane_busy errors
 // (a freshly split pane's shell is not yet at its interactive prompt) until
-// the timeout elapses.
+// the timeout elapses. Args are copied defensively so later caller mutation
+// cannot change an in-flight request.
 func startWithRetry(ctx context.Context, client herdr.Client, spec StartSpec, timeout time.Duration) (*herdr.AgentInfo, error) {
 	timeoutMS := timeout.Milliseconds()
 
@@ -96,12 +122,14 @@ func startWithRetry(ctx context.Context, client herdr.Client, spec StartSpec, ti
 
 	var lastErr error
 	for {
-		info, err := client.StartAgent(startCtx, herdr.StartAgentRequest{
+		req := herdr.StartAgentRequest{
 			Name:      spec.Name,
-			Kind:      string(spec.Kind),
+			Kind:      spec.Kind,
 			PaneID:    spec.PaneID,
+			Args:      append([]string(nil), spec.Args...),
 			TimeoutMS: &timeoutMS,
-		})
+		}
+		info, err := client.StartAgent(startCtx, req)
 		if err == nil {
 			return info, nil
 		}

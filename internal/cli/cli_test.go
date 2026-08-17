@@ -1,11 +1,15 @@
 package cli
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/kowloonzh/agenthub/internal/config"
 	"github.com/kowloonzh/agenthub/internal/herdr"
 	"github.com/kowloonzh/agenthub/internal/preflight"
 )
@@ -103,5 +107,231 @@ func TestUsageSections(t *testing.T) {
 		if !strings.Contains(u, want) {
 			t.Errorf("usage missing %q:\n%s", want, u)
 		}
+	}
+}
+
+// ---- v2 CLI surface ----
+
+func TestParseArgs(t *testing.T) {
+	cases := []struct {
+		name    string
+		args    []string
+		want    Options
+		wantErr bool
+	}{
+		{"empty", nil, Options{}, false},
+		{"config flag", []string{"--config", "/x.toml"}, Options{ConfigPath: "/x.toml"}, false},
+		{"config equals", []string{"--config=/x.toml"}, Options{ConfigPath: "/x.toml"}, false},
+		{"check config", []string{"--check-config"}, Options{CheckConfig: true}, false},
+		{"config with check", []string{"--config", "/x.toml", "--check-config"}, Options{ConfigPath: "/x.toml", CheckConfig: true}, false},
+		{"help", []string{"--help"}, Options{ShowHelp: true}, false},
+		{"help short", []string{"-h"}, Options{ShowHelp: true}, false},
+		{"version", []string{"--version"}, Options{ShowVersion: true}, false},
+		{"unknown flag", []string{"--bogus"}, Options{}, true},
+		{"positional arg", []string{"stray"}, Options{}, true},
+		{"config missing value", []string{"--config"}, Options{}, true},
+		{"config empty value", []string{"--config="}, Options{}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseArgs(tc.args)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error, got %+v", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("ParseArgs(%v) = %+v, want %+v", tc.args, got, tc.want)
+			}
+		})
+	}
+}
+
+const fixture4 = `version = 1
+initial_agents = ["codex", "claude"]
+
+[[agents]]
+id = "codex"
+label = "Codex"
+kind = "codex"
+args = []
+
+[[agents]]
+id = "claude"
+label = "Claude"
+kind = "claude"
+args = []
+
+[[agents]]
+id = "codex-deepseek"
+label = "codex-deepseek"
+kind = "codex"
+args = ["--profile", "deepseek"]
+
+[[agents]]
+id = "pi"
+label = "pi"
+kind = "pi"
+args = []
+`
+
+func writeFixture(t *testing.T, content string) string {
+	t.Helper()
+	dir := t.TempDir()
+	p := filepath.Join(dir, "config.toml")
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestCheckConfigValidFixture(t *testing.T) {
+	p := writeFixture(t, fixture4)
+	var buf bytes.Buffer
+	if err := CheckConfig(p, &buf); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		"config source: " + p,
+		"agents: 4",
+		"initial_agents: codex, claude",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("check-config output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestCheckConfigBuiltin(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	var buf bytes.Buffer
+	if err := CheckConfig("", &buf); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	for _, want := range []string{"config source: builtin", "agents: 2", "initial_agents: codex, claude"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("builtin output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestCheckConfigInvalidFailsWithFieldError(t *testing.T) {
+	p := writeFixture(t, "version = 1\n[[agents]]\nid = \"codex\"\nkind = \"codex\"\n[[agents]]\nid = \"codex\"\nkind = \"claude\"\n")
+	var buf bytes.Buffer
+	err := CheckConfig(p, &buf)
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if !strings.Contains(err.Error(), "duplicate id") || !strings.Contains(err.Error(), p) {
+		t.Fatalf("error should mention field and path: %v", err)
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("no partial output expected on failure, got %q", buf.String())
+	}
+}
+
+func TestCheckConfigMissingFileFails(t *testing.T) {
+	var buf bytes.Buffer
+	if err := CheckConfig("/no/such/config.toml", &buf); err == nil {
+		t.Fatal("expected error for missing config")
+	}
+}
+
+func TestUsageDocumentsV2FlagsAndAgents(t *testing.T) {
+	u := Usage("v2.0.0")
+	for _, want := range []string{
+		"--config",
+		"--check-config",
+		"Agent 卡片",
+	} {
+		if !strings.Contains(u, want) {
+			t.Errorf("usage missing %q:\n%s", want, u)
+		}
+	}
+	if !strings.Contains(u, "$HOME/.agenthub/config.toml") {
+		t.Fatalf("usage must document the default ~/.agenthub path:\n%s", u)
+	}
+	for _, old := range []string{"$XDG_CONFIG_HOME/agenthub/config.toml", "$HOME/.config/agenthub/config.toml"} {
+		if strings.Contains(u, old) {
+			t.Fatalf("usage still documents old config path %q:\n%s", old, u)
+		}
+	}
+	for _, want := range []string{"1～8 个 [[agents]]", "同时活动最多 4 个"} {
+		if !strings.Contains(u, want) {
+			t.Errorf("usage missing catalog/active distinction %q:\n%s", want, u)
+		}
+	}
+}
+
+func TestUsageIncludesAIAgentConfigPrompt(t *testing.T) {
+	u := Usage("v2.0.0")
+	for _, want := range []string{
+		"给 AI Agent 的配置提示词",
+		"$HOME/.agenthub/config.toml",
+		"1～8 个 [[agents]]",
+		"kind",
+		"args",
+		"initial_agents",
+		"agenthub --check-config",
+		"不要猜测凭据",
+	} {
+		if !strings.Contains(u, want) {
+			t.Errorf("AI config prompt missing %q:\n%s", want, u)
+		}
+	}
+}
+
+func TestRunDispatchesToExecWithValidConfig(t *testing.T) {
+	p := writeFixture(t, fixture4)
+	var execSource string
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"--config", p}, &stdout, &stderr, "v2.0.0", func(cfg *config.Config) error {
+		execSource = cfg.Source
+		return nil
+	})
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr = %s", code, stderr.String())
+	}
+	if execSource != p {
+		t.Fatalf("exec received config from %q, want %q", execSource, p)
+	}
+}
+
+func TestRunConfigErrorFailsBeforeExec(t *testing.T) {
+	execCalled := false
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"--config", "/no/such/config.toml"}, &stdout, &stderr, "v2.0.0", func(cfg *config.Config) error {
+		execCalled = true
+		return nil
+	})
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1", code)
+	}
+	if execCalled {
+		t.Fatal("exec must not run when configuration is invalid")
+	}
+	if !strings.Contains(stderr.String(), "invalid config") {
+		t.Fatalf("stderr should mention invalid config: %s", stderr.String())
+	}
+}
+
+func TestRunCheckConfigNeverCallsExec(t *testing.T) {
+	execCalled := false
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"--config", writeFixture(t, fixture4), "--check-config"}, &stdout, &stderr, "v2.0.0", func(cfg *config.Config) error {
+		execCalled = true
+		return nil
+	})
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr = %s", code, stderr.String())
+	}
+	if execCalled {
+		t.Fatal("--check-config must not execute the run path")
 	}
 }

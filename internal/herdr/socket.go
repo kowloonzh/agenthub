@@ -145,6 +145,14 @@ func (c *SocketClient) ClosePane(ctx context.Context, paneID string) error {
 	return err
 }
 
+func (c *SocketClient) SetSplitRatio(ctx context.Context, req SetSplitRatioRequest) error {
+	_, err := c.call(ctx, "layout.set_split_ratio", map[string]any{
+		"path":  req.Path,
+		"ratio": req.Ratio,
+	})
+	return err
+}
+
 func (c *SocketClient) FocusPane(ctx context.Context, paneID string) error {
 	_, err := c.call(ctx, "pane.focus", map[string]any{"pane_id": paneID})
 	return err

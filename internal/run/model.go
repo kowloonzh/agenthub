@@ -1,6 +1,8 @@
 package run
 
 import (
+	"context"
+
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/kowloonzh/agenthub/internal/app"
@@ -23,6 +25,32 @@ func (m appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, func() tea.Msg { return tui.ErrorMsg{Err: err} }
 		}
 		return m, func() tea.Msg { return tui.StateMsg{State: domain.StateBroadcasting} }
+
+	case tui.EnableAgentMsg:
+		agentID := msg.AgentID
+		nm, _ := m.inner.Update(tui.StateMsg{State: domain.StateUpdatingAgents})
+		m.inner = nm.(tui.Model)
+		return m, func() tea.Msg {
+			err := m.app.EnableAgent(context.Background(), agentID)
+			active := m.app.ActiveAgents()
+			if err != nil {
+				active = nil
+			}
+			return tui.MutationResultMsg{AgentID: agentID, Enable: true, OK: err == nil, Err: err, Active: active}
+		}
+
+	case tui.DisableAgentMsg:
+		agentID := msg.AgentID
+		nm, _ := m.inner.Update(tui.StateMsg{State: domain.StateUpdatingAgents})
+		m.inner = nm.(tui.Model)
+		return m, func() tea.Msg {
+			err := m.app.DisableAgent(context.Background(), agentID)
+			active := m.app.ActiveAgents()
+			if err != nil {
+				active = nil
+			}
+			return tui.MutationResultMsg{AgentID: agentID, Enable: false, OK: err == nil, Err: err, Active: active}
+		}
 
 	case tui.QuitMsg:
 		return m, func() tea.Msg {

@@ -24,103 +24,79 @@ func StatusFromHerdr(s herdr.AgentStatus) domain.AgentStatus {
 	}
 }
 
-// Tracker maintains per-pane display status. Status updates carry a sequence
-// so that a stale (lower-sequence) update never overwrites a newer one, and an
-// "unavailable" state (pane exited/closed) is terminal.
-type Tracker struct {
+// AgentStatusStore tracks the latest display status per agent instance.
+// Updates whose generation is older than the recorded one are ignored, and
+// "unavailable" is terminal for a given generation (a later generation can
+// recover).
+type AgentStatusStore struct {
 	mu     sync.Mutex
-	status map[string]domain.AgentStatus
-	seq    map[string]uint64
+	status map[string]domain.AgentStatusUpdate
 }
 
-// NewTracker returns a tracker seeded with the given initial statuses.
-func NewTracker(initial map[string]domain.AgentStatus) *Tracker {
-	t := &Tracker{
-		status: make(map[string]domain.AgentStatus, len(initial)),
-		seq:    make(map[string]uint64, len(initial)),
-	}
-	for k, v := range initial {
-		t.status[k] = v
-	}
-	return t
+// NewAgentStatusStore returns an empty store.
+func NewAgentStatusStore() *AgentStatusStore {
+	return &AgentStatusStore{status: make(map[string]domain.AgentStatusUpdate)}
 }
 
-// Update sets the status for a pane if seq is not older than the current one
-// and the pane is not already unavailable.
-func (t *Tracker) Update(paneID string, status domain.AgentStatus, seq uint64) {
-	if paneID == "" {
+// Update records a status change if it is newer than the current one for the
+// agent and the agent is not terminal at that generation.
+func (s *AgentStatusStore) Update(u domain.AgentStatusUpdate) {
+	if u.AgentID == "" {
 		return
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.status[paneID] == domain.StatusUnavailable {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur, ok := s.status[u.AgentID]
+	if ok && u.Generation < cur.Generation {
 		return
 	}
-	if seq < t.seq[paneID] {
+	if ok && u.Generation == cur.Generation && cur.Status == domain.StatusUnavailable {
 		return
 	}
-	t.seq[paneID] = seq
-	t.status[paneID] = status
+	s.status[u.AgentID] = u
 }
 
-// MarkUnavailable marks a pane as unavailable (terminal).
-func (t *Tracker) MarkUnavailable(paneID string) {
-	if paneID == "" {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.status[paneID] = domain.StatusUnavailable
-	t.seq[paneID] = ^uint64(0)
+// Get returns the recorded update for an agent.
+func (s *AgentStatusStore) Get(agentID string) (domain.AgentStatusUpdate, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u, ok := s.status[agentID]
+	return u, ok
 }
 
-// Get returns the status for a pane and whether it is known.
-func (t *Tracker) Get(paneID string) (domain.AgentStatus, bool) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	s, ok := t.status[paneID]
-	return s, ok
-}
-
-// Snapshot returns a copy of all known statuses.
-func (t *Tracker) Snapshot() map[string]domain.AgentStatus {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	out := make(map[string]domain.AgentStatus, len(t.status))
-	for k, v := range t.status {
-		out[k] = v
+// Snapshot returns a copy of all recorded updates.
+func (s *AgentStatusStore) Snapshot() []domain.AgentStatusUpdate {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]domain.AgentStatusUpdate, 0, len(s.status))
+	for _, u := range s.status {
+		out = append(out, u)
 	}
 	return out
 }
 
-// ApplyEvent maps a subscription event onto the tracker.
-func ApplyEvent(t *Tracker, ev herdr.Event) {
+// ApplyEvent maps a subscription event onto the store. Pane identity is
+// resolved by the caller into a SlotStatusUpdate; this function only decodes
+// the raw event into the domain status.
+func StatusFromEvent(ev herdr.Event) (paneID string, status domain.AgentStatus, terminal bool, ok bool) {
 	switch ev.Event {
 	case "pane_agent_status_changed":
 		var d struct {
-			PaneID      string             `json:"pane_id"`
-			AgentStatus herdr.AgentStatus  `json:"agent_status"`
+			PaneID      string            `json:"pane_id"`
+			AgentStatus herdr.AgentStatus `json:"agent_status"`
 		}
 		if json.Unmarshal(ev.Data, &d) != nil || d.PaneID == "" {
-			return
+			return "", "", false, false
 		}
-		t.Update(d.PaneID, StatusFromHerdr(d.AgentStatus), 0)
+		return d.PaneID, StatusFromHerdr(d.AgentStatus), false, true
 	case "pane_exited", "pane_closed":
 		var d struct {
 			PaneID string `json:"pane_id"`
 		}
-		if json.Unmarshal(ev.Data, &d) == nil && d.PaneID != "" {
-			t.MarkUnavailable(d.PaneID)
+		if json.Unmarshal(ev.Data, &d) != nil || d.PaneID == "" {
+			return "", "", false, false
 		}
-	case "pane_agent_detected":
-		var d struct {
-			PaneID string `json:"pane_id"`
-		}
-		if json.Unmarshal(ev.Data, &d) == nil && d.PaneID != "" {
-			// Detection means the agent is running; leave status as-is unless unknown.
-			if s, ok := t.Get(d.PaneID); !ok || s == domain.StatusUnknown {
-				t.Update(d.PaneID, domain.StatusUnknown, 0)
-			}
-		}
+		return d.PaneID, domain.StatusUnavailable, true, true
 	}
+	return "", "", false, false
 }

@@ -7,13 +7,113 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"runtime"
 	"strings"
 
+	"github.com/kowloonzh/agenthub/internal/config"
 	"github.com/kowloonzh/agenthub/internal/herdr"
 	"github.com/kowloonzh/agenthub/internal/preflight"
 )
+
+// Options is the parsed command-line surface.
+type Options struct {
+	ConfigPath  string
+	CheckConfig bool
+	ShowVersion bool
+	ShowHelp    bool
+}
+
+// ParseArgs parses the process arguments. Unknown flags and positional
+// arguments are rejected.
+func ParseArgs(args []string) (Options, error) {
+	var o Options
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-h" || a == "-help" || a == "--help":
+			o.ShowHelp = true
+		case a == "--version":
+			o.ShowVersion = true
+		case a == "--check-config":
+			o.CheckConfig = true
+		case a == "--config":
+			i++
+			if i >= len(args) {
+				return o, errors.New("--config requires a path")
+			}
+			o.ConfigPath = args[i]
+		case strings.HasPrefix(a, "--config="):
+			o.ConfigPath = strings.TrimPrefix(a, "--config=")
+			if o.ConfigPath == "" {
+				return o, errors.New("--config requires a path")
+			}
+		case strings.HasPrefix(a, "-"):
+			return o, fmt.Errorf("unknown flag %q", a)
+		default:
+			return o, fmt.Errorf("unexpected argument %q", a)
+		}
+	}
+	return o, nil
+}
+
+// Run is the process dispatch shared with main: it returns the process exit
+// code. Configuration is loaded and validated here, so exec is never called
+// with an invalid config. The exec path is delegated so tests can substitute
+// it.
+func Run(args []string, stdout, stderr io.Writer, version string, exec func(cfg *config.Config) error) int {
+	opts, err := ParseArgs(args)
+	if err != nil {
+		fmt.Fprintf(stderr, "agenthub: %v\n", err)
+		fmt.Fprintln(stderr, Usage(version))
+		return 2
+	}
+	if opts.ShowHelp {
+		fmt.Fprint(stdout, Usage(version))
+		return 0
+	}
+	if opts.ShowVersion {
+		fmt.Fprintf(stdout, "agenthub %s\n", version)
+		return 0
+	}
+	cfg, err := config.Load(opts.ConfigPath)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	if opts.CheckConfig {
+		if err := CheckConfigWith(cfg, stdout); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		return 0
+	}
+	if err := exec(cfg); err != nil {
+		fmt.Fprintln(stderr, RenderError(err))
+		return 1
+	}
+	return 0
+}
+
+// CheckConfig loads and validates the configuration and prints a summary. It
+// never connects to Herdr and never modifies panes.
+func CheckConfig(configPath string, w io.Writer) error {
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		return err
+	}
+	return CheckConfigWith(cfg, w)
+}
+
+// CheckConfigWith prints the check-config summary for an already loaded
+// configuration.
+func CheckConfigWith(cfg *config.Config, w io.Writer) error {
+	fmt.Fprintf(w, "config source: %s\n", cfg.Source)
+	fmt.Fprintf(w, "agents: %d\n", cfg.Catalog.Len())
+	fmt.Fprintf(w, "initial_agents: %s\n", strings.Join(cfg.InitialAgents, ", "))
+	return nil
+}
 
 // Category classifies a startup failure so the CLI can render targeted
 // advice and a targeted AI prompt.
@@ -210,13 +310,59 @@ func promptBlock(cat Category, err error, p probe) string {
 func Usage(version string) string {
 	return fmt.Sprintf(`agenthub %s
 
-单二进制 TUI：把同一条消息同时广播给运行在 Herdr pane 中的两个编码 Agent
-（Codex 与 Claude Code）。
+单二进制 TUI：把同一条消息同时广播给运行在 Herdr pane 中的编码 Agent。
+v2 支持在配置文件中定义 1～8 个候选 Agent，同时活动最多 4 个，并在底部 TUI
+的常驻控制栏中用鼠标点击 Agent 卡片动态启用/关闭 Agent。
 
 用法:
-  agenthub               在 Herdr tab 的单 pane 内启动 TUI
-  agenthub --version     打印版本并退出
-  agenthub --help        显示本帮助
+  agenthub                    在 Herdr tab 的单 pane 内启动 TUI
+  agenthub --config <path>    使用指定配置文件启动
+  agenthub --config <path> --check-config
+                              校验配置并打印来源、Agent 数量和初始活动 ID 后退出
+  agenthub --version          打印版本并退出
+  agenthub --help             显示本帮助
+
+配置（可选）:
+  未指定 --config 时自动读取 $HOME/.agenthub/config.toml；文件不存在时使用
+  内置默认配置（Codex + Claude Code）。
+  配置文件为 TOML，schema version = 1，允许 1～8 个 [[agents]]，例如：
+
+    version = 1
+    initial_agents = ["codex", "claude"]
+
+    [[agents]]
+    id = "codex"
+    label = "Codex"
+    kind = "codex"
+    args = []
+
+    [[agents]]
+    id = "codex-deepseek"
+    label = "codex-deepseek"
+    kind = "codex"
+    args = ["--profile", "deepseek"]
+
+  - initial_agents 可选，允许 1～4 个不同 ID；不填写时单个定义启动它自己，
+    两个及以上定义默认启动前两个。
+  - args 按原样传给 agent.start，不经 shell，不展开变量或通配符，因此不要
+    把 token/密码写进 args。
+  - 未知字段、非法 ID、重复 ID、非法 duration、超过 8 个定义会在连接
+    Herdr 之前报错。
+
+给 AI Agent 的配置提示词（可直接复制）:
+  你正在为用户配置 AgentHub。请按以下规则执行：
+  1. 先询问用户需要哪些 Agent、每个 Agent 的 Herdr kind、启动 args，以及
+     哪些 ID 要放进 initial_agents；不要猜测凭据，不要把 token/密码写入配置。
+  2. 创建目录 $HOME/.agenthub（权限 0700），编辑
+     $HOME/.agenthub/config.toml（建议权限 0600）。
+  3. 写入 schema version = 1，并配置 1～8 个 [[agents]]；每项必须有唯一 id
+     和 kind，可选 label、args、timeout。args 是原样传递的 TOML 字符串数组，
+     不使用 shell 展开。
+  4. initial_agents 可选，只能引用已定义的 1～4 个不同 id；未填写时一个定义
+     启动自己，多个定义默认启动前两个。
+  5. 保存后运行 agenthub --check-config；只有校验通过才能启动 AgentHub。
+     若要使用其他文件，改用 agenthub --config <path> --check-config，并在启动
+     时继续传相同的 --config <path>。
 
 环境变量（由 Herdr 注入，无需手动设置）:
   HERDR_ENV              必须为 "1"，表示当前 shell 在 Herdr 管理的 pane 内
@@ -228,17 +374,22 @@ func Usage(version string) string {
 启动前置条件:
   1. Herdr 正在运行，且当前 shell 在 Herdr 的 pane 内
   2. 当前 tab 恰好只有一个 pane（agenthub 会把它改造成上下布局）
-  3. 已安装并登录 Codex CLI 与 Claude Code CLI
+  3. 已安装并登录你配置的 Agent CLI（默认 Codex CLI 与 Claude Code CLI）
 
-按键:
-  Enter         广播当前文本给 Codex 与 Claude Code
-  Shift+Enter   在输入框中插入换行
-  Ctrl+C        退出并清理（与 /exit 相同）
-  /exit         退出并清理（不广播）
+鼠标与按键:
+  顶部控制栏第一行始终显示全部配置 Agent 卡片：
+    AgentHub  [✓ Codex ●]  [✓ Claude ●]  [□ codex-deepseek]  [□ pi]
+  - 左键点击整张卡片启用/关闭 Agent（✓ = 活动，□ = 未启用，● = 状态圆点）
+  - working/blocked 的 Agent 第一次点击进入确认，3 秒内再次点击同一卡片才关闭
+  - 键盘方向键、Space 和普通字符始终用于文本编辑
+  - Enter         发送
+  - Shift+Enter   在输入框中换行
+  - Ctrl+C        退出并清理（与 /exit 相同）
+  - /exit         退出并清理（不广播）
 
 退出语义:
-  /exit 或 Ctrl+C → 停止广播 → 关闭 Claude/Codex pane → 恢复原始 pane
-  → 回到 shell。当前 tab 始终保留。
+  /exit 或 Ctrl+C → 停止广播 → 关闭本次运行创建的所有 Agent pane（含未提交
+  候选）→ 恢复原始 pane → 回到 shell。当前 tab 始终保留。
 
 排障:
   启动失败时，agenthub 会输出「诊断提示词」。把它原样复制给任意 AI 助手

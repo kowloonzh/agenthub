@@ -1,0 +1,36 @@
+# AgentHub v2 example configuration (schema version = 1).
+# Save as ~/.agenthub/config.toml or pass with --config.
+
+version = 1
+
+# Optional: 1-4 distinct ids active on startup, in catalog order.
+# When absent, a single definition starts itself; two or more default to the
+# first two [[agents]].
+initial_agents = ["codex", "claude"]
+
+startup_timeout = "45s"
+prompt_timeout = "30s"
+
+[[agents]]
+id = "codex"
+label = "Codex"
+kind = "codex"
+args = []
+
+[[agents]]
+id = "claude"
+label = "Claude"
+kind = "claude"
+args = []
+
+[[agents]]
+id = "codex-deepseek"
+label = "codex-deepseek"
+kind = "codex"
+args = ["--profile", "deepseek"]
+
+[[agents]]
+id = "pi"
+label = "pi"
+kind = "pi"
+args = []

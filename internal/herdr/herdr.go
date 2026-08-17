@@ -147,16 +147,16 @@ func (l *Layout) PaneCount() int {
 
 // Snapshot is the full session snapshot.
 type Snapshot struct {
-	Version              string          `json:"version"`
-	Protocol             int             `json:"protocol"`
-	FocusedWorkspaceID   string          `json:"focused_workspace_id"`
-	FocusedTabID         string          `json:"focused_tab_id"`
-	FocusedPaneID        string          `json:"focused_pane_id"`
-	Workspaces           []WorkspaceInfo `json:"workspaces"`
-	Tabs                 []TabInfo       `json:"tabs"`
-	Panes                []PaneInfo      `json:"panes"`
-	Layouts              []Layout        `json:"layouts"`
-	Agents               []AgentInfo     `json:"agents"`
+	Version            string          `json:"version"`
+	Protocol           int             `json:"protocol"`
+	FocusedWorkspaceID string          `json:"focused_workspace_id"`
+	FocusedTabID       string          `json:"focused_tab_id"`
+	FocusedPaneID      string          `json:"focused_pane_id"`
+	Workspaces         []WorkspaceInfo `json:"workspaces"`
+	Tabs               []TabInfo       `json:"tabs"`
+	Panes              []PaneInfo      `json:"panes"`
+	Layouts            []Layout        `json:"layouts"`
+	Agents             []AgentInfo     `json:"agents"`
 }
 
 // LayoutFor returns the layout for the given tab, or nil.
@@ -174,21 +174,21 @@ func (s *Snapshot) LayoutFor(tabID string) *Layout {
 
 // SwapResult is the outcome of pane.swap.
 type SwapResult struct {
-	Changed        bool    `json:"changed"`
-	SourcePaneID   string  `json:"source_pane_id"`
-	FocusedPaneID  string  `json:"focused_pane_id"`
-	TargetPaneID   *string `json:"target_pane_id"`
-	Layout         *Layout `json:"layout"`
+	Changed       bool    `json:"changed"`
+	SourcePaneID  string  `json:"source_pane_id"`
+	FocusedPaneID string  `json:"focused_pane_id"`
+	TargetPaneID  *string `json:"target_pane_id"`
+	Layout        *Layout `json:"layout"`
 }
 
 // SplitRequest is a pane.split request.
 type SplitRequest struct {
-	Direction     SplitDirection `json:"direction"`
-	Focus         bool           `json:"focus,omitempty"`
-	Ratio         *float64       `json:"ratio,omitempty"`
-	TargetPaneID  string         `json:"target_pane_id,omitempty"`
-	WorkspaceID   string         `json:"workspace_id,omitempty"`
-	CWD           string         `json:"cwd,omitempty"`
+	Direction    SplitDirection `json:"direction"`
+	Focus        bool           `json:"focus,omitempty"`
+	Ratio        *float64       `json:"ratio,omitempty"`
+	TargetPaneID string         `json:"target_pane_id,omitempty"`
+	WorkspaceID  string         `json:"workspace_id,omitempty"`
+	CWD          string         `json:"cwd,omitempty"`
 }
 
 // StartAgentRequest is an agent.start request.
@@ -252,6 +252,14 @@ var ErrUnknownMethod = &Error{Code: "unknown_method", Message: "method not suppo
 // ErrVersionIncompatible indicates a capability check failed.
 var ErrVersionIncompatible = errors.New("herdr version incompatible with agenthub")
 
+// SetSplitRatioRequest addresses a split node by its boolean path from the
+// tab root (false = first child, true = second child) and sets its ratio
+// (the first child's fraction).
+type SetSplitRatioRequest struct {
+	Path  []bool
+	Ratio float64
+}
+
 // Client is the Herdr API surface used by the business layer. The concrete
 // socket implementation satisfies it; tests use a fake.
 type Client interface {
@@ -261,6 +269,7 @@ type Client interface {
 	SwapPanes(ctx context.Context, sourcePaneID, targetPaneID string) (*SwapResult, error)
 	ClosePane(ctx context.Context, paneID string) error
 	FocusPane(ctx context.Context, paneID string) error
+	SetSplitRatio(ctx context.Context, req SetSplitRatioRequest) error
 	StartAgent(ctx context.Context, req StartAgentRequest) (*AgentInfo, error)
 	GetAgent(ctx context.Context, target string) (*AgentInfo, error)
 	PromptAgent(ctx context.Context, target, text string) (*AgentInfo, error)

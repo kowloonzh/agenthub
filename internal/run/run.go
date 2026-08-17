@@ -22,8 +22,8 @@ import (
 )
 
 // Run is the real entry point. It returns nil on normal exit and a non-nil
-// error otherwise.
-func Run() error {
+// error otherwise. The caller (cli) has already loaded and validated cfg.
+func Run(cfg *config.Config) error {
 	env := preflight.Env{
 		HerdrEnv:    os.Getenv("HERDR_ENV"),
 		SocketPath:  os.Getenv("HERDR_SOCKET_PATH"),
@@ -51,7 +51,7 @@ func Run() error {
 	}
 	defer client.Close()
 
-	a := app.New(client, env)
+	a := app.New(client, env, cfg)
 	if err := a.Setup(context.Background()); err != nil {
 		return err
 	}
@@ -60,7 +60,7 @@ func Run() error {
 }
 
 func runTUI(a *app.App) error {
-	model := appModel{inner: tui.New(domain.StateReady), app: a}
+	model := appModel{inner: tui.New(domain.StateReady, a.Catalog(), a.ActiveAgents()), app: a}
 	p := tea.NewProgram(model, tea.WithoutSignalHandler())
 
 	// Bridge broadcast results to the TUI.
@@ -70,9 +70,9 @@ func runTUI(a *app.App) error {
 		}
 	}()
 
-	// Bridge agent status to the TUI.
-	a.SetStatusCallback(func(kind domain.AgentKind, status domain.AgentStatus) {
-		p.Send(tui.AgentStatusMsg{Kind: kind, Status: status})
+	// Bridge slot status to the TUI.
+	a.SetStatusCallback(func(u domain.AgentStatusUpdate) {
+		p.Send(tui.AgentStatusMsg{Update: u})
 	})
 
 	// SIGINT/SIGTERM/SIGHUP all route through the same cleanup path.

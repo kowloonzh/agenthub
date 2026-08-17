@@ -19,3 +19,7 @@ go.work.sum
 .DS_Store
 *.swp
 *~
+
+# Python cache
+__pycache__/
+*.py[cod]

@@ -1,18 +1,10 @@
 package domain
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
-
-func TestAgentKindValid(t *testing.T) {
-	if !KindCodex.Valid() || !KindClaude.Valid() {
-		t.Fatal("codex and claude must be valid kinds")
-	}
-	if AgentKind("grok").Valid() {
-		t.Fatal("unknown kind must not be valid")
-	}
-}
 
 func TestRunContextValidate(t *testing.T) {
 	base := RunContext{
@@ -52,30 +44,73 @@ func TestRunContextValidate(t *testing.T) {
 	}
 }
 
-func TestPaneOwnershipCreatedPaneIDsOrder(t *testing.T) {
-	o := PaneOwnership{SourcePaneID: "p0", CodexPaneID: "p1", ClaudePaneID: "p2"}
-	got := o.CreatedPaneIDs()
-	want := []string{"p2", "p1"} // Claude first, then Codex
-	if len(got) != len(want) {
-		t.Fatalf("got %v want %v", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("got %v want %v", got, want)
-		}
+func TestKindConstantsArePlainStrings(t *testing.T) {
+	if KindCodex != "codex" || KindClaude != "claude" {
+		t.Fatalf("kind constants = %q/%q", KindCodex, KindClaude)
 	}
 }
 
-func TestPaneOwnershipNeverIncludesSource(t *testing.T) {
-	o := PaneOwnership{SourcePaneID: "p0", CodexPaneID: "p1", ClaudePaneID: "p2"}
+func TestPaneOwnershipAddRemoveAndOwns(t *testing.T) {
+	o := PaneOwnership{SourcePaneID: "p0"}
+	// Source pane is never owned.
 	if o.Owns("p0") {
 		t.Fatal("source pane must never be owned")
+	}
+	if o.Owns("") {
+		t.Fatal("empty id must not be owned")
+	}
+
+	if err := o.Add("p1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.Add("p2"); err != nil {
+		t.Fatal(err)
 	}
 	if !o.Owns("p1") || !o.Owns("p2") {
 		t.Fatal("created panes must be owned")
 	}
-	if o.Owns("") {
-		t.Fatal("empty id must not be owned")
+	// Duplicate add is rejected.
+	if err := o.Add("p1"); err == nil {
+		t.Fatal("duplicate pane add must error")
+	}
+
+	o.Remove("p1")
+	if o.Owns("p1") {
+		t.Fatal("removed pane must not be owned")
+	}
+	if !o.Owns("p2") {
+		t.Fatal("p2 must still be owned")
+	}
+	// Remove of unknown id is a no-op.
+	o.Remove("nope")
+}
+
+func TestPaneOwnershipCreatedPaneIDsInCreationOrder(t *testing.T) {
+	o := PaneOwnership{SourcePaneID: "p0"}
+	o.Add("left")
+	o.Add("right")
+	o.Add("candidate")
+	got := o.CreatedPaneIDs()
+	want := []string{"left", "right", "candidate"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("CreatedPaneIDs = %v, want %v", got, want)
+	}
+	// Removing an intermediate pane keeps the remaining order.
+	o.Remove("right")
+	got = o.CreatedPaneIDs()
+	want = []string{"left", "candidate"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("after remove, CreatedPaneIDs = %v, want %v", got, want)
+	}
+}
+
+func TestPaneOwnershipCloneIsIndependent(t *testing.T) {
+	o := PaneOwnership{SourcePaneID: "p0"}
+	o.Add("p1")
+	c := o.Clone()
+	c.Add("p2")
+	if o.Owns("p2") {
+		t.Fatal("clone mutation must not affect original")
 	}
 }
 

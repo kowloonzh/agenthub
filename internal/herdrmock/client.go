@@ -21,6 +21,7 @@ type Client struct {
 	Methods []string
 	Closes  []string // pane IDs passed to ClosePane
 	Prompts []PromptCall
+	Starts  []herdr.StartAgentRequest
 
 	SnapshotFn  func(ctx context.Context) (*herdr.Snapshot, error)
 	LayoutFn    func(ctx context.Context, paneID string) (*herdr.Layout, error)
@@ -28,6 +29,7 @@ type Client struct {
 	SwapFn      func(ctx context.Context, source, target string) (*herdr.SwapResult, error)
 	CloseFn     func(ctx context.Context, paneID string) error
 	FocusFn     func(ctx context.Context, paneID string) error
+	RatioFn     func(ctx context.Context, req herdr.SetSplitRatioRequest) error
 	StartFn     func(ctx context.Context, req herdr.StartAgentRequest) (*herdr.AgentInfo, error)
 	GetAgentFn  func(ctx context.Context, target string) (*herdr.AgentInfo, error)
 	PromptFn    func(ctx context.Context, target, text string) (*herdr.AgentInfo, error)
@@ -100,12 +102,32 @@ func (c *Client) FocusPane(ctx context.Context, paneID string) error {
 	return nil
 }
 
+func (c *Client) SetSplitRatio(ctx context.Context, req herdr.SetSplitRatioRequest) error {
+	c.record("ratio")
+	if c.RatioFn != nil {
+		return c.RatioFn(ctx, req)
+	}
+	return nil
+}
+
 func (c *Client) StartAgent(ctx context.Context, req herdr.StartAgentRequest) (*herdr.AgentInfo, error) {
 	c.record("start")
+	c.mu.Lock()
+	c.Starts = append(c.Starts, req)
+	c.mu.Unlock()
 	if c.StartFn != nil {
 		return c.StartFn(ctx, req)
 	}
 	return nil, nil
+}
+
+// StartCalls returns a copy of the recorded start requests.
+func (c *Client) StartCalls() []herdr.StartAgentRequest {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]herdr.StartAgentRequest, len(c.Starts))
+	copy(out, c.Starts)
+	return out
 }
 
 func (c *Client) GetAgent(ctx context.Context, target string) (*herdr.AgentInfo, error) {
